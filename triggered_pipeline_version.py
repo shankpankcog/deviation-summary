@@ -1249,6 +1249,7 @@ def run_query(user_query: str) -> str:
 
     # 1. Attempt to find a matching record in the structured data (CSV)
     selected: Optional[Dict[str, str]] = None
+    logger.info("run_query: Attempting to find record in structured data.")
     try:
         if CSV_PATH:
             df = load_csv()
@@ -1256,12 +1257,17 @@ def run_query(user_query: str) -> str:
                 records = build_records_from_flat(df)
                 if is_record_id_like(user_query):
                     selected = select_record_by_exact_id(records, user_query)
+                    if selected:
+                        logger.info(f"run_query: Found matching record with ID: {selected.get(RECORD_ID_COLUMN)}")
+                    else:
+                        logger.info("run_query: No exact match found for record ID.")
     except FileNotFoundError as e:
         logger.warning(f"CSV not available or failed to load: {e}")
 
     # 2. Process the unstructured document and query the Vector Search index
     current_source = None
     doc_snippets: List[str] = []
+    logger.info("run_query: Processing unstructured document and querying Vector Search.")
     try:
         if DOCX_PATH:
             src_path = _resolve_any_path(DOCX_PATH)
@@ -1290,6 +1296,7 @@ def run_query(user_query: str) -> str:
                 # Query VS, preferring the current source but falling back to all sources
                 filters = {"source": current_source} if current_source else None
                 pairs = vector_db_query(user_query, k=8, filters=filters) or vector_db_query(user_query, k=8)
+                logger.info(f"run_query: Vector search returned {len(pairs)} pairs.")
 
                 # De-duplicate and filter snippets by similarity threshold
                 def _unique_by_text(pairs):
@@ -1304,6 +1311,7 @@ def run_query(user_query: str) -> str:
                 pairs = _unique_by_text(pairs)
                 pairs = [h for h in pairs if pass_threshold(h, threshold=0.60)]
                 doc_snippets = [t for (t, _) in pairs]
+                logger.info(f"run_query: Found {len(doc_snippets)} relevant document snippets after filtering.")
     except Exception as e:
         logger.warning("Document/vector-search path failed: %s", e)
 
@@ -1313,6 +1321,7 @@ def run_query(user_query: str) -> str:
 
     # 4. Generate a response using the structured data if available
     if mode == "structured" and selected:
+        logger.info("run_query: Generating response from structured data.")
         user_msg = (
             f"USER QUESTION:\n{user_query}\n\n"
             "SELECTED_RECORD (JSON):\n"
@@ -1322,6 +1331,7 @@ def run_query(user_query: str) -> str:
 
     # 5. Generate a response using the document snippets if available
     if mode == "document" and doc_snippets:
+        logger.info("run_query: Generating response from document snippets.")
         deduped = normalize_hits(doc_snippets, default_source=(current_source or DOCX_PATH or "managed_index"))
         snippets = [(h.get("text") or str(h)) for h in deduped]
         citations = [f'{(h.get("source") or "managed_index")} #chunk {h.get("chunk_index")}' for h in deduped]
@@ -1336,6 +1346,7 @@ def run_query(user_query: str) -> str:
         return call_llm(system_prompt_document, user_msg)
 
     # 6. Fallback response if no relevant information is found
+    logger.info("run_query: No relevant data found. Returning fallback message.")
     return ("No relevant table record or document extracts were found for this query. "
             "Try including an explicit Record ID (e.g., 'QE-123456') or ensure your document is ingested.")
 
